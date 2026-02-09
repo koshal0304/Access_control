@@ -1,0 +1,458 @@
+generator client {
+  provider = "prisma-client-js"
+  previewFeatures = ["fullTextSearch", "fullTextIndex"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum Role {
+  MAKER
+  CHECKER
+  TEAM_LEAD
+  SUPER_TL
+  PARTNER
+}
+
+enum ClientRiskLevel {
+  NORMAL
+  HIGH_RISK
+  MARQUEE
+}
+
+enum FilingStatus {
+  DRAFT
+  MAKER_SUBMITTED
+  CHECKER_REVIEWING
+  CHECKER_APPROVED
+  CHECKER_REJECTED
+  TL_REVIEWING
+  TL_APPROVED
+  TL_REJECTED
+  COMPLETED
+}
+
+enum ActionType {
+  CREATE
+  READ
+  UPDATE
+  DELETE
+  APPROVE
+  REJECT
+  SUBMIT
+  EMAIL_SEND
+  JSON_UPLOAD
+}
+
+enum DocumentType {
+  FORM_26AS
+  COI
+  ITR
+  BOP
+  NTR
+  AIS
+}
+
+enum ReconciliationType {
+  FORM_26AS
+  AIS
+}
+
+enum EmailType {
+  COI
+  ITR
+  ACKNOWLEDGEMENT
+}
+
+// ============================================================================
+// USER MANAGEMENT
+// ============================================================================
+
+model User {
+  id                String   @id @default(uuid())
+  email             String   @unique
+  passwordHash      String
+  firstName         String
+  lastName          String
+  role              Role
+  isActive          Boolean  @default(true)
+  lastLoginAt       DateTime?
+  passwordChangedAt DateTime?
+  failedLoginAttempts Int    @default(0)
+  lockedUntil       DateTime?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  deletedAt         DateTime?
+  
+  // Relations
+  clientAssignments ClientAssignment[]
+  teamAssignments   TeamAssignment[]
+  teamsLed          Team[]            @relation("TeamLeadRelation")
+  auditLogs         AuditLog[]
+  sessions          Session[]
+  
+  @@index([email])
+  @@index([role, isActive])
+  @@index([deletedAt])
+  @@map("users")
+}
+
+// ============================================================================
+// CLIENT MANAGEMENT
+// ============================================================================
+
+model Client {
+  id                String          @id @default(uuid())
+  name              String
+  pan               String          @unique
+  email             String
+  phone             String?
+  address           String?
+  riskLevel         ClientRiskLevel @default(NORMAL)
+  isActive          Boolean         @default(true)
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  deletedAt         DateTime?
+  
+  // Relations
+  assignments       ClientAssignment[]
+  filings           Filing[]
+  
+  @@index([pan])
+  @@index([riskLevel])
+  @@index([isActive])
+  @@map("clients")
+}
+
+// ============================================================================
+// TEAM STRUCTURE
+// ============================================================================
+
+model Team {
+  id                String   @id @default(uuid())
+  name              String
+  teamLeadId        String
+  description       String?
+  isActive          Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  
+  // Relations
+  teamLead          User     @relation("TeamLeadRelation", fields: [teamLeadId], references: [id])
+  members           TeamAssignment[]
+  
+  @@index([teamLeadId])
+  @@index([isActive])
+  @@map("teams")
+}
+
+model TeamAssignment {
+  id                String   @id @default(uuid())
+  teamId            String
+  userId            String
+  role              Role
+  assignedAt        DateTime @default(now())
+  assignedBy        String?
+  
+  // Relations
+  team              Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  @@unique([teamId, userId])
+  @@index([userId, role])
+  @@index([teamId])
+  @@map("team_assignments")
+}
+
+model ClientAssignment {
+  id                String   @id @default(uuid())
+  clientId          String
+  userId            String
+  role              Role
+  assignedAt        DateTime @default(now())
+  assignedBy        String?
+  isActive          Boolean  @default(true)
+  
+  // Relations
+  client            Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  @@unique([clientId, userId, role])
+  @@index([userId, role])
+  @@index([clientId])
+  @@index([isActive])
+  @@map("client_assignments")
+}
+
+// ============================================================================
+// FILING WORKFLOW
+// ============================================================================
+
+model Filing {
+  id                String        @id @default(uuid())
+  clientId          String
+  financialYear     String
+  assessmentYear    String
+  status            FilingStatus  @default(DRAFT)
+  
+  // Workflow tracking
+  makerId           String?
+  checkerId         String?
+  teamLeadId        String?
+  
+  makerSubmittedAt  DateTime?
+  checkerReviewedAt DateTime?
+  tlReviewedAt      DateTime?
+  completedAt       DateTime?
+  
+  // Document flags
+  has26AS           Boolean       @default(false)
+  hasCOI            Boolean       @default(false)
+  hasITR            Boolean       @default(false)
+  hasAIS            Boolean       @default(false)
+  hasBOP            Boolean       @default(false)
+  hasNTR            Boolean       @default(false)
+  
+  // ITR JSON Upload (TL Only)
+  itrJsonUploadedAt DateTime?
+  itrJsonUploadedBy String?
+  itrJsonFileUrl    String?
+  
+  // ITR Generation (Maker Only)
+  itrGeneratedAt    DateTime?
+  itrGeneratedBy    String?
+  
+  // Metadata
+  metadata          Json?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  
+  // Relations
+  client            Client        @relation(fields: [clientId], references: [id])
+  documents         Document[]
+  reconciliations   Reconciliation[]
+  emails            Email[]
+  workflowHistory   WorkflowHistory[]
+  
+  @@unique([clientId, assessmentYear])
+  @@index([status])
+  @@index([makerId])
+  @@index([checkerId])
+  @@index([teamLeadId])
+  @@index([assessmentYear])
+  @@map("filings")
+}
+
+model WorkflowHistory {
+  id                String        @id @default(uuid())
+  filingId          String
+  fromStatus        FilingStatus?
+  toStatus          FilingStatus
+  actionBy          String
+  actionByRole      Role
+  comments          String?
+  timestamp         DateTime      @default(now())
+  
+  // Relations
+  filing            Filing        @relation(fields: [filingId], references: [id], onDelete: Cascade)
+  
+  @@index([filingId])
+  @@index([timestamp])
+  @@map("workflow_history")
+}
+
+// ============================================================================
+// DOCUMENT MANAGEMENT
+// ============================================================================
+
+model Document {
+  id                String       @id @default(uuid())
+  filingId          String
+  type              DocumentType
+  fileName          String
+  fileUrl           String
+  fileSize          Int
+  mimeType          String
+  uploadedBy        String
+  uploadedAt        DateTime     @default(now())
+  
+  // Approval workflow
+  isApproved        Boolean?     // null = pending, true = approved, false = rejected
+  reviewedBy        String?
+  reviewedAt        DateTime?
+  reviewComments    String?
+  rejectionComments String?
+  
+  // Version control
+  version           Int          @default(1)
+  previousVersionId String?
+  
+  // Metadata
+  metadata          Json?
+  
+  // Relations
+  filing            Filing       @relation(fields: [filingId], references: [id], onDelete: Cascade)
+  
+  @@index([filingId, type])
+  @@index([uploadedBy])
+  @@index([isApproved])
+  @@map("documents")
+}
+
+// ============================================================================
+// RECONCILIATION
+// ============================================================================
+
+model Reconciliation {
+  id                String             @id @default(uuid())
+  filingId          String
+  type              ReconciliationType
+  status            String             @default("PENDING") // PENDING, APPROVED, REJECTED
+  
+  // Data
+  reconciliationData Json
+  discrepancies     Json?
+  
+  // Approval workflow
+  reviewedBy        String?
+  reviewedAt        DateTime?
+  approvalComments  String?
+  rejectionComments String?
+  
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  
+  // Relations
+  filing            Filing             @relation(fields: [filingId], references: [id], onDelete: Cascade)
+  
+  @@index([filingId, type])
+  @@index([status])
+  @@map("reconciliations")
+}
+
+// ============================================================================
+// EMAIL MANAGEMENT
+// ============================================================================
+
+model Email {
+  id                String    @id @default(uuid())
+  filingId          String
+  type              EmailType
+  recipientEmail    String
+  recipientName     String?
+  ccEmails          String[]  // For Partner CC
+  bccEmails         String[]
+  subject           String
+  body              String    @db.Text
+  attachments       Json?
+  
+  sentBy            String
+  sentAt            DateTime  @default(now())
+  
+  // Tracking
+  isDelivered       Boolean   @default(false)
+  deliveredAt       DateTime?
+  isOpened          Boolean   @default(false)
+  openedAt          DateTime?
+  errorMessage      String?
+  
+  // Relations
+  filing            Filing    @relation(fields: [filingId], references: [id], onDelete: Cascade)
+  
+  @@index([filingId, type])
+  @@index([sentBy])
+  @@index([sentAt])
+  @@map("emails")
+}
+
+// ============================================================================
+// RBAC & PERMISSIONS
+// ============================================================================
+
+model Permission {
+  id                String     @id @default(uuid())
+  role              Role
+  module            String     // ANALYTICS, COI_EMAIL, ITR_EMAIL, etc.
+  action            ActionType
+  isAllowed         Boolean
+  description       String?
+  
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+  
+  @@unique([role, module, action])
+  @@index([role, module])
+  @@map("permissions")
+}
+
+// ============================================================================
+// AUDIT & SECURITY
+// ============================================================================
+
+model AuditLog {
+  id                String     @id @default(uuid())
+  userId            String
+  action            ActionType
+  resource          String     // Table name (Client, Filing, Document, etc.)
+  resourceId        String
+  changes           Json?      // Before/after snapshot
+  ipAddress         String?
+  userAgent         String?
+  success           Boolean    @default(true)
+  errorMessage      String?
+  timestamp         DateTime   @default(now())
+  
+  // Relations
+  user              User       @relation(fields: [userId], references: [id])
+  
+  @@index([userId, timestamp])
+  @@index([resource, resourceId])
+  @@index([timestamp])
+  @@index([action])
+  @@map("audit_logs")
+}
+
+model Session {
+  id                String   @id @default(uuid())
+  userId            String
+  token             String   @unique
+  refreshToken      String   @unique
+  ipAddress         String
+  userAgent         String
+  isActive          Boolean  @default(true)
+  expiresAt         DateTime
+  lastAccessedAt    DateTime @default(now())
+  createdAt         DateTime @default(now())
+  
+  // Relations
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  @@index([userId])
+  @@index([token])
+  @@index([refreshToken])
+  @@index([expiresAt])
+  @@index([isActive])
+  @@map("sessions")
+}
+
+// ============================================================================
+// SYSTEM CONFIGURATION
+// ============================================================================
+
+model SystemConfig {
+  id                String   @id @default(uuid())
+  key               String   @unique
+  value             String
+  description       String?
+  isEncrypted       Boolean  @default(false)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  
+  @@map("system_config")
+}
