@@ -1,7 +1,7 @@
 import { Role } from '@prisma/client';
 import prisma from '../config/database.config';
 import { NotFoundError, ConflictError } from '../utils/errors';
-import { getAccessibleClientIds } from '../middleware/dataIsolation.middleware';
+import { getAccessibleClientIds, hasGlobalAccess, clearAccessCache } from '../middleware/dataIsolation.middleware';
 import { logger } from '../config/logger.config';
 
 export class ClientService {
@@ -24,8 +24,12 @@ export class ClientService {
         // Build where clause
         const where: any = {
             isActive: true,
-            id: { in: accessibleClientIds },
         };
+
+        // Issue #7: If global access, don't filter by client IDs
+        if (!hasGlobalAccess(accessibleClientIds)) {
+            where.id = { in: accessibleClientIds };
+        }
 
         if (search) {
             where.OR = [
@@ -232,6 +236,9 @@ export class ClientService {
                 isActive: true,
             },
         });
+
+        // Issue #8: Clear access cache so the user immediately sees the new assignment
+        await clearAccessCache(userId);
 
         logger.info(`User ${userId} assigned to client ${clientId} as ${role}`);
 

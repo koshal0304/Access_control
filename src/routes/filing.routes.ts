@@ -87,4 +87,14 @@ router.post(
     filingController.uploadITRJson.bind(filingController)
 );
 
+// Issue #16: PATCH /filings/:filingId - Update filing data (editable statuses only)
+router.patch(
+    '/:filingId',
+    authorize('MAKER', 'TEAM_LEAD', 'SUPER_TL'),
+    checkPermission('FILING', 'UPDATE'),
+    validateFilingAccess,
+    auditLog('UPDATE', 'Filing'),
+    filingController.updateFiling.bind(filingController)
+);
+
 export default router;

@@ -4,8 +4,9 @@ import { AuthRequest } from '../middleware/auth.middleware';
 import { FilingService } from '../services/filing.service';
 import { ResponseUtil } from '../utils/response';
 import { ValidationError } from '../utils/errors';
+import Container from '../config/container';
 
-const filingService = new FilingService();
+const filingService = Container.get(FilingService);
 
 export class FilingController {
     async getFilings(req: AuthRequest, res: Response, next: NextFunction) {
@@ -149,6 +150,30 @@ export class FilingController {
             );
 
             return ResponseUtil.success(res, filing, 'ITR JSON uploaded');
+        } catch (error) {
+            return next(error);
+        }
+    }
+
+    /**
+     * Issue #16: PATCH /filings/:filingId — update filing data.
+     */
+    async updateFiling(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            const { filingId } = req.params;
+
+            if (!filingId) {
+                throw new ValidationError('Filing ID is required');
+            }
+
+            const filing = await filingService.updateFiling(
+                req.user!.id,
+                req.user!.role,
+                filingId,
+                req.body
+            );
+
+            return ResponseUtil.success(res, filing, 'Filing updated');
         } catch (error) {
             return next(error);
         }

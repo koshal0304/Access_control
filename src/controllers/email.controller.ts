@@ -18,6 +18,7 @@ export class EmailController {
             const email = await emailService.sendEmail(
                 filingId,
                 req.user!.id,
+                req.user!.role,
                 req.body
             );
 

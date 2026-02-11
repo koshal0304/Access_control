@@ -1,0 +1,128 @@
+sequenceDiagram
+    autonumber
+    
+    participant Client as 🖥️ Client App<br/>(Streamlit UI)
+    participant Nginx as 🌐 Nginx<br/>Reverse Proxy
+    participant Helmet as 🛡️ Security<br/>(Helmet+CORS+CSRF)
+    participant RateLimit as ⏱️ Rate<br/>Limiter
+    participant AuthMW as 🔐 Auth<br/>Middleware
+    participant RoleMW as 👤 Role<br/>Authorize
+    participant PermMW as 📋 Permission<br/>Check
+    participant IsoMW as 🔒 Data<br/>Isolation
+    participant AuditMW as 📝 Audit<br/>Middleware
+    participant Controller as ⚙️ Controller
+    participant Service as 🏗️ Service<br/>Layer
+    participant DB as 💾 PostgreSQL
+    participant Redis as 🔴 Redis<br/>Cache
+
+    rect rgb(227, 242, 253)
+        Note over Client,Nginx: Gateway Layer
+        Client->>Nginx: HTTPS Request<br/>Authorization: Bearer <JWT>
+        Nginx->>Helmet: Proxy to Express :3000
+    end
+
+    rect rgb(252, 228, 236)
+        Note over Helmet,RateLimit: Security Layer
+        Helmet->>Helmet: Inject security headers<br/>(CSP, HSTS, X-Frame)
+        Helmet->>Helmet: Validate CORS origin
+        Helmet->>Helmet: Verify CSRF token<br/>(if CSRF_ENABLED=true)
+        Helmet->>RateLimit: Pass to rate limiter
+        
+        alt Rate limit exceeded
+            RateLimit-->>Client: 429 Too Many Requests
+        else Within limit
+            RateLimit->>AuthMW: Continue
+        end
+    end
+
+    rect rgb(232, 245, 233)
+        Note over AuthMW,AuthMW: Authentication Layer
+        AuthMW->>AuthMW: Extract Bearer token
+        AuthMW->>AuthMW: jwt.verify(token, publicKey, RS256)
+        AuthMW->>AuthMW: Check typ === 'access'
+        AuthMW->>DB: Find active session by sessionId
+        DB-->>AuthMW: Session record
+        
+        alt Session invalid / User locked
+            AuthMW-->>Client: 401 Unauthorized
+        else Valid session & user
+            AuthMW->>AuthMW: Attach req.user<br/>{userId, email, role, sessionId}
+            AuthMW->>DB: Update session.lastAccessedAt
+            AuthMW->>RoleMW: next()
+        end
+    end
+
+    rect rgb(243, 229, 245)
+        Note over RoleMW,PermMW: Authorization Layer (RBAC)
+        RoleMW->>RoleMW: Check req.user.role ∈ allowedRoles
+
+        alt Role not allowed
+            RoleMW-->>Client: 403 Forbidden<br/>"Required roles: ..."
+        else Role OK
+            RoleMW->>PermMW: next()
+        end
+
+        PermMW->>Redis: GET permission:{role}:{module}:{action}
+        
+        alt Cache hit
+            Redis-->>PermMW: isAllowed (boolean)
+        else Cache miss
+            PermMW->>DB: SELECT FROM permissions<br/>WHERE role+module+action
+            DB-->>PermMW: Permission record
+            PermMW->>Redis: SET with 5-min TTL
+        end
+
+        alt Permission denied
+            PermMW-->>Client: 403 Forbidden<br/>"Permission denied"
+        else Permission granted
+            PermMW->>IsoMW: next()
+        end
+    end
+
+    rect rgb(255, 248, 225)
+        Note over IsoMW,IsoMW: Data Isolation Layer
+        IsoMW->>Redis: GET client_access:{userId}
+        
+        alt Cache hit
+            Redis-->>IsoMW: Accessible client IDs
+        else Cache miss
+            IsoMW->>DB: Query ClientAssignment<br/>+ TeamAssignment (role-based)
+            DB-->>IsoMW: Client IDs
+            IsoMW->>Redis: SET with session TTL
+        end
+
+        alt Global access (SUPER_TL / PARTNER)
+            IsoMW->>IsoMW: Sentinel ['*'] — skip filter
+        else Scoped access
+            IsoMW->>IsoMW: Verify clientId ∈ accessibleIds
+        end
+
+        alt Access denied
+            IsoMW-->>Client: 403 Forbidden<br/>"Client access denied"
+        else Access granted
+            IsoMW->>AuditMW: next()
+        end
+    end
+
+    rect rgb(224, 247, 250)
+        Note over AuditMW,Service: Business Logic Execution
+        AuditMW->>AuditMW: Register res.on('finish') hook
+        AuditMW->>Controller: next()
+        
+        Controller->>Service: Call service method<br/>(e.g., FilingService.approveFiling)
+        Service->>DB: Database operation<br/>(with optimistic locking)
+        DB-->>Service: Result
+        Service-->>Controller: ServiceResult
+        Controller-->>Client: 200 OK { success: true, data: ... }
+    end
+
+    rect rgb(241, 248, 233)
+        Note over AuditMW,DB: Post-Response Audit (Async)
+        AuditMW->>AuditMW: res.on('finish') fires
+        
+        alt Status < 400 (success)
+            AuditMW->>DB: INSERT INTO audit_logs<br/>{userId, action, resource,<br/>changes, IP, userAgent}
+        else Status >= 400 (error)
+            AuditMW->>AuditMW: Skip logging
+        end
+    end
