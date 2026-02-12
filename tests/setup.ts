@@ -1,6 +1,14 @@
 import { PrismaClient } from '@prisma/client';
+import crypto from 'crypto';
 
 const prisma = new PrismaClient();
+
+// Generate a valid RSA key pair for tests
+const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+});
 
 // Clean database before each test
 beforeEach(async () => {
@@ -33,15 +41,5 @@ jest.mock('../src/config/redis.config', () => ({
 
 // Set test environment variables
 process.env.NODE_ENV = 'test';
-process.env.JWT_PRIVATE_KEY = `-----BEGIN RSA PRIVATE KEY-----
-MIIEowIBAAKCAQEA7V9Ycf8tK8kqK9+JKjvHb5H5Y0K8RKV6Y8xX1b2+Q7Y2X5Z3
-YK8Yh7k0Q6T9R5T8Y7Z3K8Yh7k0Q6T9R5T8Y7Z3K8Yh7k0Q6T9R5T8Y7Z3K8Yh7k
-0Q6T9R5T8Y7Z3K8Yh7k0Q6T9R5T8Y7Z3K8Yh7k0Q6T9R5T8Y7Z3K8Yh7k0Q6T9R5
-T8Y7Z3K8Yh7k0Q6T9R5T8Y7Z3K8Yh7k0Q6T9R5T8Y7Z3K8Yh7k0Q6T9R5T8Y7Z3K
-8Yh7k0Q6T9R5T8Y7Z3K8Yh7k0Q6T9R5T8Y7Z3K8Yh7k0Q6T9R5T8Y7Z3K8Yh7k0Q
-6T9R5T8Y7Z3K8Yh7k0Q6T9R5T8Y7Z3K8Yh7k0Q6T9R5T8Y7Z3K8Yh7k0Q6T9R5T8
-Y7Z3K8Yh7k0Q6T9R5T8Y7WIBAQAB
------END RSA PRIVATE KEY-----`;
-process.env.JWT_PUBLIC_KEY = `-----BEGIN PUBLIC KEY-----
-MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A
------END PUBLIC KEY-----`;
+process.env.JWT_PRIVATE_KEY = privateKey as string;
+process.env.JWT_PUBLIC_KEY = publicKey as string;

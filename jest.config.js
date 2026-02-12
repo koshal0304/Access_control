@@ -1,6 +1,15 @@
 module.exports = {
     preset: 'ts-jest',
     testEnvironment: 'node',
+    globals: {
+        'ts-jest': {
+            tsconfig: {
+                noUnusedLocals: false,
+                noUnusedParameters: false,
+                noImplicitAny: false,
+            },
+        },
+    },
     roots: ['<rootDir>/tests'],
     testMatch: ['**/*.test.ts'],
     moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json', 'node'],

@@ -3,8 +3,9 @@ import { AuthRequest } from '../middleware/auth.middleware';
 import { AuthService } from '../services/auth.service';
 import { ResponseUtil } from '../utils/response';
 import { ValidationError } from '../utils/errors';
+import Container from '../config/container';
 
-const authService = new AuthService();
+const authService = Container.get(AuthService);
 
 export class AuthController {
     async login(req: AuthRequest, res: Response, next: NextFunction) {

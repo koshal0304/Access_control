@@ -33,7 +33,7 @@ router.get(
     filingController.getFilingById.bind(filingController)
 );
 
-// POST /filings - Create new filing (MAKER only)
+// POST /filings - Create new filing (MAKER, TL, SUPER_TL)
 router.post(
     '/',
     authorize('MAKER', 'TEAM_LEAD', 'SUPER_TL'),

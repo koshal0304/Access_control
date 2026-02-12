@@ -169,7 +169,7 @@ export class AuthService {
     }
 
     async refreshToken(refreshToken: string, _ipAddress: string, _userAgent: string) {
-        // Find session by refresh token
+        // Find session by refresh token (look in both active and inactive sessions)
         const session = await prisma.session.findUnique({
             where: { refreshToken },
             include: {
@@ -184,8 +184,21 @@ export class AuthService {
             },
         });
 
-        if (!session || !session.isActive) {
+        if (!session) {
             throw new AuthenticationError('Invalid refresh token');
+        }
+
+        // Replay-attack detection: if the session is already inactive but the
+        // refresh token matches, it means a previously-rotated token is being
+        // reused. This indicates the token was stolen. Revoke ALL sessions for
+        // this user (token-family revocation) as a security measure.
+        if (!session.isActive) {
+            logger.warn(
+                `Refresh token reuse detected for user ${session.userId}. ` +
+                `Revoking all sessions (potential token theft).`
+            );
+            await this.revokeAllUserSessions(session.userId);
+            throw new AuthenticationError('Refresh token has been revoked — all sessions invalidated for security');
         }
 
         if (session.expiresAt < new Date()) {
@@ -200,7 +213,14 @@ export class AuthService {
             throw new AuthenticationError('User account is inactive');
         }
 
-        // Generate new access token
+        // Invalidate the old session FIRST (mark inactive), then create new tokens.
+        // This ensures the old refresh token can never be reused.
+        await prisma.session.update({
+            where: { id: session.id },
+            data: { isActive: false },
+        });
+
+        // Generate new tokens
         const accessToken = this.tokenService.generateAccessToken({
             userId: session.user.id,
             email: session.user.email,
@@ -208,14 +228,14 @@ export class AuthService {
             sessionId: session.id,
         });
 
-        // Generate new refresh token
         const newRefreshToken = this.tokenService.generateRefreshToken();
         const newExpiresAt = this.tokenService.getRefreshTokenExpiry();
 
-        // Update session
+        // Re-activate session with new tokens
         await prisma.session.update({
             where: { id: session.id },
             data: {
+                isActive: true,
                 token: accessToken,
                 refreshToken: newRefreshToken,
                 expiresAt: newExpiresAt,
