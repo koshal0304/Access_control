@@ -1,0 +1,142 @@
+flowchart LR
+    %% ── Soft colour palette ──
+    classDef clientStyle fill:#E3F2FD,stroke:#90CAF9,stroke-width:2px,color:#1565C0
+    classDef gatewayStyle fill:#FFF3E0,stroke:#FFCC80,stroke-width:2px,color:#E65100
+    classDef secStyle fill:#FCE4EC,stroke:#F48FB1,stroke-width:2px,color:#880E4F
+    classDef authStyle fill:#E8F5E9,stroke:#A5D6A7,stroke-width:2px,color:#2E7D32
+    classDef rbacStyle fill:#F3E5F5,stroke:#CE93D8,stroke-width:2px,color:#6A1B9A
+    classDef isoStyle fill:#FFF8E1,stroke:#FFE082,stroke-width:2px,color:#F57F17
+    classDef bizStyle fill:#E0F7FA,stroke:#80DEEA,stroke-width:2px,color:#00695C
+    classDef dataStyle fill:#EFEBE9,stroke:#BCAAA4,stroke-width:2px,color:#4E342E
+    classDef auditStyle fill:#F1F8E9,stroke:#AED581,stroke-width:2px,color:#33691E
+
+    %% ── Client Layer ──
+    subgraph CLIENT["🖥️ Client Layer"]
+        direction TB
+        StreamlitUI["Streamlit UI<br/>Dashboard • Filings • Admin"]
+        APIConsumer["External API<br/>Consumer"]
+    end
+    class CLIENT clientStyle
+
+    %% ── Gateway Layer ──
+    subgraph GATEWAY["🌐 Gateway Layer"]
+        direction TB
+        Nginx["Nginx Reverse Proxy<br/>TLS Termination • :80/:443"]
+    end
+    class GATEWAY gatewayStyle
+
+    %% ── Security Layer ──
+    subgraph SECURITY["🛡️ Security Layer"]
+        direction TB
+        Helmet["Helmet<br/>CSP • HSTS • X-Frame"]
+        CORS["CORS<br/>Origin Validation"]
+        CSRF["CSRF Protection<br/>Double-Submit Cookie"]
+        RateLimiter["Rate Limiter<br/>Auth: 5/15min<br/>API: 100/1min<br/>Sensitive: 3/15min"]
+    end
+    class SECURITY secStyle
+
+    %% ── Authentication Layer ──
+    subgraph AUTHN["🔐 Authentication Layer"]
+        direction TB
+        JWTVerify["JWT Verification<br/>RS256 • typ: access"]
+        SessionCheck["Session Validation<br/>Active • Not Expired"]
+        AccountCheck["Account Check<br/>Active • Not Locked"]
+    end
+    class AUTHN authStyle
+
+    %% ── Authorization Layer ──
+    subgraph AUTHZ["👤 Authorization Layer (RBAC)"]
+        direction TB
+        RoleAuth["Role Authorization<br/>MAKER → CHECKER → TL<br/>→ SUPER_TL → PARTNER"]
+        PermCheck["Permission Check<br/>Module × Action Matrix<br/>Redis-Cached (5 min TTL)"]
+    end
+    class AUTHZ rbacStyle
+
+    %% ── Data Isolation Layer ──
+    subgraph ISOLATION["🔒 Data Isolation Layer"]
+        direction TB
+        ClientAccess["Client Access Validation<br/>Assignment-Based Scoping"]
+        FilingAccess["Filing Access Validation<br/>Via Client Relationship"]
+        ScopeResolver["Scope Resolver<br/>MAKER: Direct Only<br/>CHECKER: + Makers' Clients<br/>TL: Entire Team<br/>STL/PARTNER: Global *"]
+    end
+    class ISOLATION isoStyle
+
+    %% ── Business Logic Layer ──
+    subgraph BUSINESS["⚙️ Business Logic Layer"]
+        direction TB
+        AuthSvc["Auth Service<br/>Login • Refresh • Logout<br/>Lockout • Sessions"]
+        FilingSvc["Filing Service<br/>CRUD • Workflow Transitions<br/>Optimistic Locking"]
+        ClientSvc["Client Service<br/>CRUD • User Assignment<br/>Cache Invalidation"]
+        AuditSvc["Audit Service<br/>Action Logging<br/>Trail • Reports"]
+        AnalyticsSvc["Analytics Service<br/>Dashboard • Tracker<br/>Work Metrics"]
+        EmailSvc["Email Service<br/>SMTP • Partner CC<br/>Delivery Tracking"]
+        ReconSvc["Reconciliation Service<br/>26AS / AIS Matching<br/>Approval Flow"]
+        PermAdminSvc["Permission Admin<br/>Matrix CRUD<br/>Bulk Updates"]
+        AuthzSvc["Authorization Service<br/>Status-Role Matrix<br/>Workflow Decisions"]
+    end
+    class BUSINESS bizStyle
+
+    %% ── Data Layer ──
+    subgraph DATA["💾 Data Layer"]
+        direction TB
+        Postgres[("PostgreSQL 15<br/>15 Models • 459-line Schema<br/>Users • Clients • Filings<br/>Permissions • Audit Logs")]
+        Redis[("Redis 7<br/>Permission Cache<br/>Client Access Cache<br/>Session Acceleration")]
+    end
+    class DATA dataStyle
+
+    %% ── Audit & Logging ──
+    subgraph AUDIT["📋 Observability"]
+        direction TB
+        AuditMW["Audit Middleware<br/>Non-Blocking • Async<br/>res.on finish"]
+        Winston["Winston Logger<br/>Console + File<br/>error.log • all.log"]
+    end
+    class AUDIT auditStyle
+
+    %% ── Connections ──
+    StreamlitUI --> Nginx
+    APIConsumer --> Nginx
+    Nginx --> Helmet
+    Helmet --> CORS
+    CORS --> CSRF
+    CSRF --> RateLimiter
+    RateLimiter --> JWTVerify
+    JWTVerify --> SessionCheck
+    SessionCheck --> AccountCheck
+    AccountCheck --> RoleAuth
+    RoleAuth --> PermCheck
+    PermCheck --> ClientAccess
+    ClientAccess --> FilingAccess
+    FilingAccess --> ScopeResolver
+
+    ScopeResolver --> AuthSvc
+    ScopeResolver --> FilingSvc
+    ScopeResolver --> ClientSvc
+    ScopeResolver --> AnalyticsSvc
+    ScopeResolver --> EmailSvc
+    ScopeResolver --> ReconSvc
+    ScopeResolver --> PermAdminSvc
+
+    AuthSvc --> Postgres
+    FilingSvc --> Postgres
+    ClientSvc --> Postgres
+    AuditSvc --> Postgres
+    AnalyticsSvc --> Postgres
+    EmailSvc --> Postgres
+    ReconSvc --> Postgres
+    PermAdminSvc --> Postgres
+    AuthzSvc --> Postgres
+
+    PermCheck -.->|"Cache Read/Write"| Redis
+    ClientAccess -.->|"Cache Read/Write"| Redis
+    ScopeResolver -.->|"Cache Read/Write"| Redis
+    PermAdminSvc -.->|"Cache Invalidate"| Redis
+    ClientSvc -.->|"Cache Invalidate"| Redis
+
+    FilingSvc --> AuditMW
+    ClientSvc --> AuditMW
+    AuditMW --> AuditSvc
+    AuditSvc --> Postgres
+
+    AuthSvc --> Winston
+    FilingSvc --> Winston
+    ClientSvc --> Winston

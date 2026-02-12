@@ -17,6 +17,7 @@ export class ReconciliationController {
 
             const reconciliation = await reconciliationService.createReconciliation(
                 req.user!.id,
+                req.user!.role,
                 filingId,
                 req.body
             );
@@ -38,6 +39,7 @@ export class ReconciliationController {
 
             const reconciliation = await reconciliationService.approveReconciliation(
                 req.user!.id,
+                req.user!.role,
                 reconciliationId,
                 comments
             );
@@ -63,6 +65,7 @@ export class ReconciliationController {
 
             const reconciliation = await reconciliationService.rejectReconciliation(
                 req.user!.id,
+                req.user!.role,
                 reconciliationId,
                 comments
             );

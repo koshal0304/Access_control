@@ -3,8 +3,9 @@ import { AuthRequest } from '../middleware/auth.middleware';
 import { ClientService } from '../services/client.service';
 import { ResponseUtil } from '../utils/response';
 import { ValidationError } from '../utils/errors';
+import Container from '../config/container';
 
-const clientService = new ClientService();
+const clientService = Container.get(ClientService);
 
 export class ClientController {
     async getAccessibleClients(req: AuthRequest, res: Response, next: NextFunction) {

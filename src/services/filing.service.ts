@@ -1,7 +1,7 @@
 import { Role, FilingStatus } from '@prisma/client';
 import prisma from '../config/database.config';
-import { NotFoundError, AuthorizationError, ConflictError } from '../utils/errors';
-import { getAccessibleClientIds } from '../middleware/dataIsolation.middleware';
+import { NotFoundError, AuthorizationError, ConflictError, ValidationError } from '../utils/errors';
+import { getAccessibleClientIds, hasGlobalAccess } from '../middleware/dataIsolation.middleware';
 import { AuthorizationService } from './authorization.service';
 import { AuditService } from './audit.service';
 import { logger } from '../config/logger.config';
@@ -33,16 +33,26 @@ export class FilingService {
         const accessibleClientIds = await getAccessibleClientIds(userId, role);
 
         // Build where clause
-        const where: any = {
-            clientId: { in: accessibleClientIds },
-        };
+        const where: any = {};
+
+        // Issue #7: Use hasGlobalAccess to skip IN clause for global roles
+        if (!hasGlobalAccess(accessibleClientIds)) {
+            where.clientId = { in: accessibleClientIds };
+        }
 
         if (status) {
             where.status = status;
         }
 
-        if (clientId && accessibleClientIds.includes(clientId)) {
-            where.clientId = clientId;
+        if (clientId) {
+            if (hasGlobalAccess(accessibleClientIds) || accessibleClientIds.includes(clientId)) {
+                where.clientId = clientId;
+            } else {
+                // Fix #7: Reject inaccessible clientId filter instead of silently ignoring
+                throw new AuthorizationError(
+                    'You do not have access to the requested client'
+                );
+            }
         }
 
         if (assessmentYear) {
@@ -89,10 +99,11 @@ export class FilingService {
             assessmentYear: string;
         }
     ) {
-        // Verify user has access to create filings for this client
-        if (role !== 'SUPER_TL') {
+        // Fix #6: Verify user has access to create filings for this client
+        // Both SUPER_TL and PARTNER have global access — skip the check for them
+        if (role !== 'SUPER_TL' && role !== 'PARTNER') {
             const accessibleClientIds = await getAccessibleClientIds(userId, role);
-            if (!accessibleClientIds.includes(data.clientId)) {
+            if (!hasGlobalAccess(accessibleClientIds) && !accessibleClientIds.includes(data.clientId)) {
                 throw new AuthorizationError('You cannot create filings for this client');
             }
         }
@@ -161,20 +172,28 @@ export class FilingService {
             throw new NotFoundError('Filing');
         }
 
-        // Update filing status
+        // Fix #4: Optimistic locking — include expected status in WHERE clause
+        // to prevent concurrent double-submissions
+        const expectedStatus = filing.status;
         const updatedFiling = await prisma.$transaction(async (tx) => {
-            const updated = await tx.filing.update({
-                where: { id: filingId },
+            const updateResult = await tx.filing.updateMany({
+                where: { id: filingId, status: expectedStatus },
                 data: {
                     status: 'MAKER_SUBMITTED',
                     makerSubmittedAt: new Date(),
                 },
             });
 
+            if (updateResult.count === 0) {
+                throw new ConflictError(
+                    'Filing status has changed since you last viewed it. Please refresh and try again.'
+                );
+            }
+
             await tx.workflowHistory.create({
                 data: {
                     filingId,
-                    fromStatus: filing.status,
+                    fromStatus: expectedStatus,
                     toStatus: 'MAKER_SUBMITTED',
                     actionBy: userId,
                     actionByRole: role,
@@ -182,7 +201,8 @@ export class FilingService {
                 },
             });
 
-            return updated;
+            // Re-fetch the updated filing to return
+            return tx.filing.findUniqueOrThrow({ where: { id: filingId } });
         });
 
         this.auditService.logAction({
@@ -233,27 +253,39 @@ export class FilingService {
             updateData.checkerId = userId;
             updateData.checkerReviewedAt = new Date();
         } else if (filing.status === 'CHECKER_APPROVED' && (role === 'TEAM_LEAD' || role === 'SUPER_TL')) {
+            // Issue #21: TL approval transitions to TL_APPROVED, then auto-completes
             nextStatus = 'TL_APPROVED';
             updateData.teamLeadId = userId;
             updateData.tlReviewedAt = new Date();
             updateData.completedAt = new Date();
+            // Auto-transition to COMPLETED after TL approval
+            updateData.status = 'COMPLETED' as FilingStatus;
+            nextStatus = 'COMPLETED';
         } else {
             throw new AuthorizationError('Invalid workflow state for approval');
         }
 
+        // Fix #4: Optimistic locking — include expected status in WHERE clause
+        const expectedStatus = filing.status;
         const updatedFiling = await prisma.$transaction(async (tx) => {
-            const updated = await tx.filing.update({
-                where: { id: filingId },
+            const updateResult = await tx.filing.updateMany({
+                where: { id: filingId, status: expectedStatus },
                 data: {
                     status: nextStatus,
                     ...updateData,
                 },
             });
 
+            if (updateResult.count === 0) {
+                throw new ConflictError(
+                    'Filing status has changed since you last viewed it. Please refresh and try again.'
+                );
+            }
+
             await tx.workflowHistory.create({
                 data: {
                     filingId,
-                    fromStatus: filing.status,
+                    fromStatus: expectedStatus,
                     toStatus: nextStatus,
                     actionBy: userId,
                     actionByRole: role,
@@ -261,7 +293,7 @@ export class FilingService {
                 },
             });
 
-            return updated;
+            return tx.filing.findUniqueOrThrow({ where: { id: filingId } });
         });
 
         this.auditService.logAction({
@@ -319,19 +351,27 @@ export class FilingService {
             throw new AuthorizationError('Invalid role for rejection');
         }
 
+        // Fix #4: Optimistic locking — include expected status in WHERE clause
+        const expectedStatus = filing.status;
         const updatedFiling = await prisma.$transaction(async (tx) => {
-            const updated = await tx.filing.update({
-                where: { id: filingId },
+            const updateResult = await tx.filing.updateMany({
+                where: { id: filingId, status: expectedStatus },
                 data: {
                     status: nextStatus,
                     ...updateData,
                 },
             });
 
+            if (updateResult.count === 0) {
+                throw new ConflictError(
+                    'Filing status has changed since you last viewed it. Please refresh and try again.'
+                );
+            }
+
             await tx.workflowHistory.create({
                 data: {
                     filingId,
-                    fromStatus: filing.status,
+                    fromStatus: expectedStatus,
                     toStatus: nextStatus,
                     actionBy: userId,
                     actionByRole: role,
@@ -339,7 +379,7 @@ export class FilingService {
                 },
             });
 
-            return updated;
+            return tx.filing.findUniqueOrThrow({ where: { id: filingId } });
         });
 
         this.auditService.logAction({
@@ -375,6 +415,19 @@ export class FilingService {
             throw new NotFoundError('Filing');
         }
 
+        // Fix #1: Validate JSON content BEFORE saving to database
+        if (typeof fileUrl === 'string' && fileUrl.startsWith('{')) {
+            try {
+                const parsed = JSON.parse(fileUrl);
+                if (!parsed || typeof parsed !== 'object') {
+                    throw new ValidationError('ITR JSON must be a valid JSON object');
+                }
+            } catch (e) {
+                if (e instanceof ValidationError) throw e;
+                throw new ValidationError('Invalid ITR JSON format');
+            }
+        }
+
         const updatedFiling = await prisma.filing.update({
             where: { id: filingId },
             data: {
@@ -384,15 +437,88 @@ export class FilingService {
             },
         });
 
-        this.auditService.logAction({
+        await this.auditService.logAction({
             userId,
             action: 'JSON_UPLOAD',
             resource: 'Filing',
             resourceId: filingId,
             changes: { fileUrl },
-        });
+        }).catch((err: Error) => logger.error(`Audit log failed: ${err.message}`));
 
         logger.info(`ITR JSON uploaded for filing ${filingId} by ${userId}`);
+
+        return updatedFiling;
+    }
+
+    /**
+     * Issue #16: Update filing data (PATCH).
+     * Only allowed on DRAFT, CHECKER_REJECTED, or TL_REJECTED filings.
+     */
+    async updateFiling(
+        userId: string,
+        role: Role,
+        filingId: string,
+        data: {
+            financialYear?: string;
+            assessmentYear?: string;
+            notes?: string;
+        }
+    ) {
+        const filing = await prisma.filing.findUnique({
+            where: { id: filingId },
+        });
+
+        if (!filing) {
+            throw new NotFoundError('Filing');
+        }
+
+        // Only editable statuses
+        const editableStatuses: FilingStatus[] = ['DRAFT', 'CHECKER_REJECTED', 'TL_REJECTED'];
+        if (!editableStatuses.includes(filing.status)) {
+            throw new AuthorizationError(
+                `Filing cannot be edited in ${filing.status} status. Only DRAFT or REJECTED filings can be modified.`
+            );
+        }
+
+        // Verify access
+        const accessibleClientIds = await getAccessibleClientIds(userId, role);
+        if (!hasGlobalAccess(accessibleClientIds) && !accessibleClientIds.includes(filing.clientId)) {
+            throw new AuthorizationError('You do not have access to this filing');
+        }
+
+        // Fix #5: Prevent duplicate assessment year for the same client
+        if (data.assessmentYear && data.assessmentYear !== filing.assessmentYear) {
+            const duplicate = await prisma.filing.findFirst({
+                where: {
+                    clientId: filing.clientId,
+                    assessmentYear: data.assessmentYear,
+                    id: { not: filingId },
+                },
+            });
+            if (duplicate) {
+                throw new ConflictError(
+                    `Another filing for assessment year ${data.assessmentYear} already exists for this client`
+                );
+            }
+        }
+
+        const updatedFiling = await prisma.filing.update({
+            where: { id: filingId },
+            data: {
+                ...(data.financialYear && { financialYear: data.financialYear }),
+                ...(data.assessmentYear && { assessmentYear: data.assessmentYear }),
+            },
+        });
+
+        await this.auditService.logAction({
+            userId,
+            action: 'UPDATE',
+            resource: 'Filing',
+            resourceId: filingId,
+            changes: data,
+        }).catch((err: Error) => logger.error(`Audit log failed: ${err.message}`));
+
+        logger.info(`Filing ${filingId} updated by ${userId}`);
 
         return updatedFiling;
     }

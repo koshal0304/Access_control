@@ -75,6 +75,12 @@ describe('Auth Integration Tests', () => {
                 passwordHash: hashedPassword,
             });
 
+            // login() calls prisma.user.update to increment failedLoginAttempts
+            // and reads updatedUser.failedLoginAttempts from the result
+            (prisma.user.update as jest.Mock).mockResolvedValue({
+                failedLoginAttempts: 1,
+            });
+
             const response = await request(app)
                 .post('/api/v1/auth/login')
                 .send({ email: 'test@company.com', password: 'wrongpassword' });

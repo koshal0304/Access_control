@@ -1,71 +1,99 @@
-import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
-import { Express } from 'express';
-import { CONSTANTS } from '../utils/constants';
+import rateLimit from 'express-rate-limit';
 
-export function configureSecurityMiddleware(app: Express) {
-    // Helmet for security headers
-    app.use(
-        helmet({
-            contentSecurityPolicy: {
-                directives: {
-                    defaultSrc: ["'self'"],
-                    styleSrc: ["'self'", "'unsafe-inline'"],
-                    scriptSrc: ["'self'"],
-                    imgSrc: ["'self'", 'data:', 'https:'],
-                    connectSrc: ["'self'"],
-                    fontSrc: ["'self'"],
-                    objectSrc: ["'none'"],
-                    mediaSrc: ["'self'"],
-                    frameSrc: ["'none'"],
-                },
-            },
-            hsts: {
-                maxAge: 31536000, // 1 year
-                includeSubDomains: true,
-                preload: true,
-            },
-            noSniff: true,
-            referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
-            xssFilter: true,
-        })
-    );
+/**
+ * Security Configuration
+ *
+ * Configures Helmet for HTTP security headers and rate-limiting
+ * for different endpoint categories.
+ *
+ * @module config/security
+ */
 
-    // Rate limiting for authentication endpoints
-    const authLimiter = rateLimit({
-        windowMs: CONSTANTS.AUTH_RATE_LIMIT_WINDOW_MS,
-        max: CONSTANTS.AUTH_RATE_LIMIT_MAX_REQUESTS,
-        message: {
-            success: false,
-            error: {
-                message: 'Too many login attempts, please try again later',
-                code: 'RATE_LIMIT_EXCEEDED',
-            },
+// =============================================================================
+// HELMET CONFIGURATION
+// =============================================================================
+
+export const helmetConfig = helmet({
+    contentSecurityPolicy: {
+        directives: {
+            defaultSrc: ["'self'"],
+            scriptSrc: ["'self'"],
+            styleSrc: ["'self'", "'unsafe-inline'"],
+            imgSrc: ["'self'", 'data:'],
+            connectSrc: ["'self'"],
+            fontSrc: ["'self'"],
+            objectSrc: ["'none'"],
+            mediaSrc: ["'self'"],
+            frameSrc: ["'none'"],
         },
-        standardHeaders: true,
-        legacyHeaders: false,
-        skipSuccessfulRequests: false,
-    });
+    },
+    crossOriginEmbedderPolicy: false,
+    hsts: {
+        maxAge: 31536000,
+        includeSubDomains: true,
+        preload: true,
+    },
+});
 
-    app.use('/api/v1/auth/login', authLimiter);
+// =============================================================================
+// RATE LIMITING
+// =============================================================================
 
-    // General API rate limiting
-    const apiLimiter = rateLimit({
-        windowMs: CONSTANTS.API_RATE_LIMIT_WINDOW_MS,
-        max: CONSTANTS.API_RATE_LIMIT_MAX_REQUESTS,
-        message: {
-            success: false,
-            error: {
-                message: 'Too many requests, please slow down',
-                code: 'RATE_LIMIT_EXCEEDED',
-            },
+/**
+ * Auth-specific rate limiter — strict limits for login/refresh endpoints.
+ * 5 requests per 15-minute window.
+ */
+export const authRateLimit = rateLimit({
+    windowMs: parseInt(process.env.AUTH_RATE_LIMIT_WINDOW_MS || '900000'),
+    max: parseInt(process.env.AUTH_RATE_LIMIT_MAX || '5'),
+    message: {
+        success: false,
+        error: {
+            code: 'RATE_001',
+            message: 'Too many authentication attempts, please try again later',
         },
-        standardHeaders: true,
-        legacyHeaders: false,
-    });
+        timestamp: new Date().toISOString(),
+    },
+    standardHeaders: true,
+    legacyHeaders: false,
+});
 
-    app.use('/api/v1/', apiLimiter);
+/**
+ * General API rate limiter — moderate limits for standard endpoints.
+ * 100 requests per 1-minute window.
+ */
+export const apiRateLimit = rateLimit({
+    windowMs: parseInt(process.env.API_RATE_LIMIT_WINDOW_MS || '60000'),
+    max: parseInt(process.env.API_RATE_LIMIT_MAX || '100'),
+    message: {
+        success: false,
+        error: {
+            code: 'RATE_001',
+            message: 'Too many requests, please try again later',
+        },
+        timestamp: new Date().toISOString(),
+    },
+    standardHeaders: true,
+    legacyHeaders: false,
+});
 
-    // Disable X-Powered-By header
-    app.disable('x-powered-by');
-}
+/**
+ * Issue #20 — Sensitive operations rate limiter.
+ * Stricter limits for high-risk endpoints: password changes, permission updates.
+ * 3 requests per 15-minute window.
+ */
+export const sensitiveRateLimit = rateLimit({
+    windowMs: 15 * 60 * 1000, // 15 minutes
+    max: 3,
+    message: {
+        success: false,
+        error: {
+            code: 'RATE_001',
+            message: 'Too many sensitive operations, please try again later',
+        },
+        timestamp: new Date().toISOString(),
+    },
+    standardHeaders: true,
+    legacyHeaders: false,
+});

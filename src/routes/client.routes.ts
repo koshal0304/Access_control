@@ -17,7 +17,7 @@ router.use(authenticate);
 // GET /clients - List accessible clients
 router.get(
     '/',
-    checkPermission('DOCUMENT', 'READ'),
+    checkPermission('CLIENT', 'READ'),
     clientController.getAccessibleClients.bind(clientController)
 );
 

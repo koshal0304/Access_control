@@ -33,7 +33,7 @@ router.get(
     filingController.getFilingById.bind(filingController)
 );
 
-// POST /filings - Create new filing (MAKER only)
+// POST /filings - Create new filing (MAKER, TL, SUPER_TL)
 router.post(
     '/',
     authorize('MAKER', 'TEAM_LEAD', 'SUPER_TL'),
@@ -85,6 +85,16 @@ router.post(
     validate(z.object({ body: uploadITRJsonSchema })),
     auditLog('JSON_UPLOAD', 'Filing'),
     filingController.uploadITRJson.bind(filingController)
+);
+
+// Issue #16: PATCH /filings/:filingId - Update filing data (editable statuses only)
+router.patch(
+    '/:filingId',
+    authorize('MAKER', 'TEAM_LEAD', 'SUPER_TL'),
+    checkPermission('FILING', 'UPDATE'),
+    validateFilingAccess,
+    auditLog('UPDATE', 'Filing'),
+    filingController.updateFiling.bind(filingController)
 );
 
 export default router;

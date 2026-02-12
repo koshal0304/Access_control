@@ -1,8 +1,9 @@
-import { EmailType } from '@prisma/client';
+import { EmailType, Role } from '@prisma/client';
 import nodemailer from 'nodemailer';
 import prisma from '../config/database.config';
 import { logger } from '../config/logger.config';
-import { ValidationError } from '../utils/errors';
+import { ValidationError, AuthorizationError } from '../utils/errors';
+import { getAccessibleClientIds, hasGlobalAccess } from '../middleware/dataIsolation.middleware';
 
 export class EmailService {
     private transporter: nodemailer.Transporter;
@@ -22,6 +23,7 @@ export class EmailService {
     async sendEmail(
         filingId: string,
         userId: string,
+        userRole: Role,
         data: {
             type: EmailType;
             recipientEmail: string;
@@ -38,6 +40,7 @@ export class EmailService {
             include: {
                 client: {
                     select: {
+                        id: true,
                         name: true,
                         email: true,
                     },
@@ -47,6 +50,17 @@ export class EmailService {
 
         if (!filing) {
             throw new ValidationError('Filing not found');
+        }
+
+        // Issue #10: Validate user has access to this filing's client
+        const accessibleClientIds = await getAccessibleClientIds(userId, userRole);
+        if (!hasGlobalAccess(accessibleClientIds) && !accessibleClientIds.includes(filing.client.id)) {
+            logger.warn(
+                `Email access denied: User ${userId} (${userRole}) attempted to send email for filing ${filingId}`
+            );
+            throw new AuthorizationError(
+                'Access denied: You do not have permission to send emails for this filing'
+            );
         }
 
         // Get Partner emails to CC

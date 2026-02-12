@@ -39,7 +39,13 @@ export const authenticate = async (
             email: string;
             role: Role;
             sessionId: string;
+            typ?: string;
         };
+
+        // Reject tokens that are not access tokens (e.g. refresh tokens)
+        if (decoded.typ !== undefined && decoded.typ !== 'access') {
+            throw new AuthenticationError('Invalid token type');
+        }
 
         // Validate session exists and not expired
         const session = await prisma.session.findUnique({

@@ -12,12 +12,33 @@ jest.mock('../../src/config/database.config', () => ({
         clientAssignment: {
             findMany: jest.fn(),
         },
+        teamAssignment: {
+            findFirst: jest.fn(),
+        },
         client: {
             findMany: jest.fn(),
         },
         workflowHistory: {
             create: jest.fn(),
         },
+    },
+}));
+
+// Mock CacheService (used by getAccessibleClientIds)
+jest.mock('../../src/config/redis.config', () => ({
+    __esModule: true,
+    default: {
+        get: jest.fn(),
+        set: jest.fn(),
+        del: jest.fn(),
+        quit: jest.fn(),
+    },
+    CacheService: {
+        get: jest.fn().mockResolvedValue(null),
+        set: jest.fn().mockResolvedValue(undefined),
+        delete: jest.fn().mockResolvedValue(undefined),
+        deletePattern: jest.fn().mockResolvedValue(undefined),
+        exists: jest.fn().mockResolvedValue(false),
     },
 }));
 
@@ -41,7 +62,7 @@ describe('Workflow State Machine Tests', () => {
                 clientId: 'client-1',
             });
 
-            (prisma.client.findMany as jest.Mock).mockResolvedValue([{ id: 'client-1' }]);
+            (prisma.clientAssignment.findMany as jest.Mock).mockResolvedValue([{ clientId: 'client-1' }]);
 
             const result = await authorizationService.canPerformWorkflowAction(
                 testMakerId,
@@ -79,7 +100,7 @@ describe('Workflow State Machine Tests', () => {
                 clientId: 'client-1',
             });
 
-            (prisma.client.findMany as jest.Mock).mockResolvedValue([{ id: 'client-1' }]);
+            (prisma.clientAssignment.findMany as jest.Mock).mockResolvedValue([{ clientId: 'client-1' }]);
 
             const result = await authorizationService.canPerformWorkflowAction(
                 testMakerId,
@@ -106,6 +127,10 @@ describe('Workflow State Machine Tests', () => {
                 clientId: 'client-1',
             });
 
+            // CHECKER path: teamAssignment.findFirst + clientAssignment.findMany
+            (prisma.teamAssignment.findFirst as jest.Mock).mockResolvedValue({
+                team: { members: [{ user: { clientAssignments: [{ clientId: 'client-1' }] } }] },
+            });
             (prisma.clientAssignment.findMany as jest.Mock).mockResolvedValue([
                 { clientId: 'client-1' },
             ]);
@@ -128,6 +153,12 @@ describe('Workflow State Machine Tests', () => {
                 clientId: 'client-1',
             });
 
+            // CHECKER path mocks
+            (prisma.teamAssignment.findFirst as jest.Mock).mockResolvedValue(null);
+            (prisma.clientAssignment.findMany as jest.Mock).mockResolvedValue([
+                { clientId: 'client-1' },
+            ]);
+
             const result = await authorizationService.canPerformWorkflowAction(
                 testCheckerId,
                 testFilingId,
@@ -147,7 +178,11 @@ describe('Workflow State Machine Tests', () => {
                 clientId: 'client-1',
             });
 
-            (prisma.client.findMany as jest.Mock).mockResolvedValue([{ id: 'client-1' }]);
+            // TEAM_LEAD path: teamAssignment.findFirst + clientAssignment.findMany
+            (prisma.teamAssignment.findFirst as jest.Mock).mockResolvedValue({
+                team: { members: [{ user: { clientAssignments: [{ clientId: 'client-1' }] } }] },
+            });
+            (prisma.clientAssignment.findMany as jest.Mock).mockResolvedValue([]);
 
             const result = await authorizationService.canPerformWorkflowAction(
                 testTlId,
@@ -168,7 +203,8 @@ describe('Workflow State Machine Tests', () => {
                 clientId: 'client-1',
             });
 
-            (prisma.client.findMany as jest.Mock).mockResolvedValue([{ id: 'client-1' }]);
+            // SUPER_TL has global access — getAccessibleClientIds returns ['*'] sentinel
+            // No extra mocks needed as it returns early
 
             const result = await authorizationService.canPerformWorkflowAction(
                 'super-tl-1',
@@ -190,9 +226,14 @@ describe('Workflow State Machine Tests', () => {
                 id: testFilingId,
                 status: 'MAKER_SUBMITTED',
                 makerId: 'maker-1',
+                checkerId: testCheckerId,
                 clientId: 'client-1',
             });
 
+            // CHECKER path: teamAssignment.findFirst + clientAssignment.findMany
+            (prisma.teamAssignment.findFirst as jest.Mock).mockResolvedValue({
+                team: { members: [{ user: { clientAssignments: [{ clientId: 'client-1' }] } }] },
+            });
             (prisma.clientAssignment.findMany as jest.Mock).mockResolvedValue([
                 { clientId: 'client-1' },
             ]);
@@ -238,7 +279,7 @@ describe('Workflow State Machine Tests', () => {
                 makerId: 'maker-1',
                 clientId: 'client-1',
             });
-            (prisma.client.findMany as jest.Mock).mockResolvedValue([{ id: 'client-1' }]);
+            (prisma.clientAssignment.findMany as jest.Mock).mockResolvedValue([{ clientId: 'client-1' }]);
 
             let result = await authorizationService.canPerformWorkflowAction(
                 'maker-1',
@@ -255,6 +296,9 @@ describe('Workflow State Machine Tests', () => {
                 makerId: 'maker-1',
                 checkerId: 'checker-1',
                 clientId: 'client-1',
+            });
+            (prisma.teamAssignment.findFirst as jest.Mock).mockResolvedValue({
+                team: { members: [{ user: { clientAssignments: [{ clientId: 'client-1' }] } }] },
             });
             (prisma.clientAssignment.findMany as jest.Mock).mockResolvedValue([{ clientId: 'client-1' }]);
 
@@ -274,7 +318,10 @@ describe('Workflow State Machine Tests', () => {
                 checkerId: 'checker-1',
                 clientId: 'client-1',
             });
-            (prisma.client.findMany as jest.Mock).mockResolvedValue([{ id: 'client-1' }]);
+            (prisma.teamAssignment.findFirst as jest.Mock).mockResolvedValue({
+                team: { members: [{ user: { clientAssignments: [{ clientId: 'client-1' }] } }] },
+            });
+            (prisma.clientAssignment.findMany as jest.Mock).mockResolvedValue([]);
 
             result = await authorizationService.canPerformWorkflowAction(
                 'tl-1',

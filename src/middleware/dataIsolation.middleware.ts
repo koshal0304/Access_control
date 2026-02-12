@@ -136,13 +136,14 @@ export async function getAccessibleClientIds(
 
     let clientIds: string[] = [];
 
-    // Global roles can see all clients
+    // Global roles can see all clients — return sentinel
     if (role === 'SUPER_TL' || role === 'PARTNER') {
-        const clients = await prisma.client.findMany({
-            where: { isActive: true },
-            select: { id: true },
-        });
-        clientIds = clients.map((c) => c.id);
+        // Issue #7: Instead of loading ALL client IDs (memory-intensive for 10k+ clients),
+        // return a sentinel array ['*'] indicating global access.
+        // Callers must check with hasGlobalAccess() before using client IDs.
+        const sentinel = ['*'];
+        await CacheService.set(cacheKey, sentinel, CONSTANTS.SESSION_CACHE_TTL);
+        return sentinel;
     } else if (role === 'TEAM_LEAD') {
         // TL can see clients assigned to their entire team
         const teamAssignment = await prisma.teamAssignment.findFirst({
@@ -263,8 +264,20 @@ export async function getAccessibleClientIds(
     return clientIds;
 }
 
-// Clear cache when assignments change
+/**
+ * Check if client IDs list represents global access (sentinel value).
+ * Use this before filtering queries — if true, skip the `IN (...)` clause entirely.
+ */
+export function hasGlobalAccess(clientIds: string[]): boolean {
+    return clientIds.length === 1 && clientIds[0] === '*';
+}
+
+/**
+ * Issue #8: Clear access cache when assignments change.
+ * Call this from client.service.ts when creating/modifying ClientAssignment.
+ */
 export async function clearAccessCache(userId: string) {
     await CacheService.delete(`accessible-clients:${userId}`);
     await CacheService.deletePattern(`client-access:${userId}:*`);
+    logger.info(`Access cache cleared for user ${userId}`);
 }

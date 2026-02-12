@@ -2,12 +2,18 @@ import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import { Role } from '@prisma/client';
 import { CONSTANTS } from '../utils/constants';
+import { AuthenticationError } from '../utils/errors';
 
 interface TokenPayload {
     userId: string;
     email: string;
     role: Role;
     sessionId: string;
+}
+
+/** Internal JWT payload including the token type discriminator */
+interface JwtPayloadWithType extends TokenPayload {
+    typ: 'access';
 }
 
 export class TokenService {
@@ -20,7 +26,8 @@ export class TokenService {
     }
 
     generateAccessToken(payload: TokenPayload): string {
-        return jwt.sign(payload, this.privateKey, {
+        const signPayload: JwtPayloadWithType = { ...payload, typ: 'access' };
+        return jwt.sign(signPayload, this.privateKey, {
             algorithm: 'RS256',
             expiresIn: CONSTANTS.ACCESS_TOKEN_EXPIRY,
             issuer: 'tax-automation-platform',
@@ -38,11 +45,22 @@ export class TokenService {
         return expiryDate;
     }
 
+    /**
+     * Verify an access token and ensure it carries `typ: 'access'`.
+     * Rejects tokens that were not issued as access tokens (e.g. if
+     * a refresh token were somehow JWT-encoded with the same key).
+     */
     verifyAccessToken(token: string): TokenPayload {
-        return jwt.verify(token, this.publicKey, {
+        const decoded = jwt.verify(token, this.publicKey, {
             algorithms: ['RS256'],
             issuer: 'tax-automation-platform',
             audience: 'tax-automation-api',
-        }) as TokenPayload;
+        }) as JwtPayloadWithType;
+
+        if (decoded.typ !== 'access') {
+            throw new AuthenticationError('Invalid token type');
+        }
+
+        return decoded;
     }
 }

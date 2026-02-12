@@ -56,10 +56,16 @@ export class AuthService {
         );
 
         if (!isPasswordValid) {
-            // Increment failed login attempts
-            const newAttempts = user.failedLoginAttempts + 1;
+            // Issue #6: Atomic increment to prevent race condition on concurrent logins
+            const updatedUser = await prisma.user.update({
+                where: { id: user.id },
+                data: {
+                    failedLoginAttempts: { increment: 1 },
+                },
+                select: { failedLoginAttempts: true },
+            });
 
-            if (newAttempts >= CONSTANTS.MAX_FAILED_LOGIN_ATTEMPTS) {
+            if (updatedUser.failedLoginAttempts >= CONSTANTS.MAX_FAILED_LOGIN_ATTEMPTS) {
                 // Lock account
                 const lockUntil = new Date();
                 lockUntil.setMinutes(
@@ -68,13 +74,10 @@ export class AuthService {
 
                 await prisma.user.update({
                     where: { id: user.id },
-                    data: {
-                        failedLoginAttempts: newAttempts,
-                        lockedUntil: lockUntil,
-                    },
+                    data: { lockedUntil: lockUntil },
                 });
 
-                this.auditService.logAction({
+                await this.auditService.logAction({
                     userId: user.id,
                     action: 'UPDATE',
                     resource: 'User',
@@ -83,17 +86,12 @@ export class AuthService {
                     ipAddress,
                     userAgent,
                     success: false,
-                });
+                }).catch((err: Error) => logger.error(`Audit log failed: ${err.message}`));
 
                 throw new AuthenticationError(
                     `Account locked due to too many failed attempts. Try again after ${CONSTANTS.LOCKOUT_DURATION_MINUTES} minutes`
                 );
             }
-
-            await prisma.user.update({
-                where: { id: user.id },
-                data: { failedLoginAttempts: newAttempts },
-            });
 
             throw new AuthenticationError('Invalid email or password');
         }
@@ -146,7 +144,7 @@ export class AuthService {
 
         logger.info(`User ${user.email} logged in successfully`);
 
-        this.auditService.logAction({
+        await this.auditService.logAction({
             userId: user.id,
             action: 'READ',
             resource: 'Session',
@@ -154,7 +152,7 @@ export class AuthService {
             changes: { event: 'login' },
             ipAddress,
             userAgent,
-        });
+        }).catch((err: Error) => logger.error(`Audit log failed: ${err.message}`));
 
         return {
             accessToken,
@@ -171,7 +169,7 @@ export class AuthService {
     }
 
     async refreshToken(refreshToken: string, _ipAddress: string, _userAgent: string) {
-        // Find session by refresh token
+        // Find session by refresh token (look in both active and inactive sessions)
         const session = await prisma.session.findUnique({
             where: { refreshToken },
             include: {
@@ -186,8 +184,21 @@ export class AuthService {
             },
         });
 
-        if (!session || !session.isActive) {
+        if (!session) {
             throw new AuthenticationError('Invalid refresh token');
+        }
+
+        // Replay-attack detection: if the session is already inactive but the
+        // refresh token matches, it means a previously-rotated token is being
+        // reused. This indicates the token was stolen. Revoke ALL sessions for
+        // this user (token-family revocation) as a security measure.
+        if (!session.isActive) {
+            logger.warn(
+                `Refresh token reuse detected for user ${session.userId}. ` +
+                `Revoking all sessions (potential token theft).`
+            );
+            await this.revokeAllUserSessions(session.userId);
+            throw new AuthenticationError('Refresh token has been revoked — all sessions invalidated for security');
         }
 
         if (session.expiresAt < new Date()) {
@@ -202,7 +213,14 @@ export class AuthService {
             throw new AuthenticationError('User account is inactive');
         }
 
-        // Generate new access token
+        // Invalidate the old session FIRST (mark inactive), then create new tokens.
+        // This ensures the old refresh token can never be reused.
+        await prisma.session.update({
+            where: { id: session.id },
+            data: { isActive: false },
+        });
+
+        // Generate new tokens
         const accessToken = this.tokenService.generateAccessToken({
             userId: session.user.id,
             email: session.user.email,
@@ -210,14 +228,14 @@ export class AuthService {
             sessionId: session.id,
         });
 
-        // Generate new refresh token
         const newRefreshToken = this.tokenService.generateRefreshToken();
         const newExpiresAt = this.tokenService.getRefreshTokenExpiry();
 
-        // Update session
+        // Re-activate session with new tokens
         await prisma.session.update({
             where: { id: session.id },
             data: {
+                isActive: true,
                 token: accessToken,
                 refreshToken: newRefreshToken,
                 expiresAt: newExpiresAt,
@@ -239,6 +257,25 @@ export class AuthService {
         });
 
         logger.info(`Session ${sessionId} logged out`);
+    }
+
+    /**
+     * Issue #4: Revoke all active sessions for a user.
+     * Called on password change, user deactivation, or security incidents.
+     */
+    async revokeAllUserSessions(userId: string): Promise<number> {
+        const result = await prisma.session.updateMany({
+            where: {
+                userId,
+                isActive: true,
+            },
+            data: {
+                isActive: false,
+            },
+        });
+
+        logger.info(`Revoked ${result.count} active sessions for user ${userId}`);
+        return result.count;
     }
 
     async getCurrentUser(userId: string) {
