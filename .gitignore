@@ -37,3 +37,4 @@ prisma/migrations/
 # Temporary files
 tmp/
 temp/
+.venv/
